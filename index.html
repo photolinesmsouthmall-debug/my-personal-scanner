@@ -1,350 +1,158 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Full Receipt Scanner & Sync</title>
-    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-    <style>
-        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #121212; color: #fff; margin: 0; padding: 15px; }
-        h2 { margin-top: 5px; color: #00ffcc; text-align: center; }
-        #video-container { position: relative; display: block; width: 100%; max-width: 450px; margin: 10px auto; }
-        video { width: 100%; border-radius: 12px; border: 2px solid #333; background: #000; }
-        #overlay { position: absolute; top: 8%; left: 5%; width: 90%; height: 84%; border: 2px dashed #00ffcc; pointer-events: none; border-radius: 8px; }
-        #status { font-size: 15px; font-weight: bold; margin: 10px 0; color: #00ffcc; text-align: center; }
-        .btn { padding: 12px 20px; font-size: 15px; background-color: #00ffcc; color: #121212; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; display: block; margin: 10px auto; width: 100%; max-width: 450px; }
-        .config-box { background: #1e1e1e; padding: 15px; border-radius: 8px; max-width: 450px; margin: 10px auto; text-align: left; box-sizing: border-box; }
-        .config-box label { font-size: 12px; color: #aaa; text-transform: uppercase; letter-spacing: 0.5px; }
-        .config-box input { width: 100%; padding: 8px; margin: 4px 0 10px 0; background: #2a2a2a; border: 1px solid #444; color: #fff; border-radius: 4px; box-sizing: border-box; }
-        
-        /* Full Card Preview */
-        #preview-card { display: none; background: #1e293b; border: 1px solid #00ffcc; border-radius: 10px; padding: 15px; max-width: 450px; margin: 15px auto; text-align: left; box-shadow: 0 4px 15px rgba(0,255,204,0.15); }
-        #preview-card h3 { margin: 0 0 10px 0; color: #00ffcc; font-size: 16px; border-bottom: 1px solid #334155; padding-bottom: 5px; }
-        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 15px; font-size: 13px; }
-        .grid-2 div span { color: #94a3b8; display: block; font-size: 11px; }
-
-        /* Full Table Styling */
-        .table-wrapper { overflow-x: auto; max-width: 100%; margin: 20px auto; }
-        #log-table { width: 100%; border-collapse: collapse; background: #1e1e1e; border-radius: 8px; overflow: hidden; font-size: 12px; text-align: left; }
-        #log-table th, #log-table td { padding: 8px 10px; border-bottom: 1px solid #333; white-space: nowrap; }
-        #log-table th { background: #2a2a2a; color: #00ffcc; font-weight: 600; }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scanning a Receipt</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.45 system-ui,sans-serif;max-width:30rem;margin:0 auto;padding:16px;overflow-wrap:anywhere}
+h1{font-size:1.4rem}h2{font-size:1rem;margin-top:26px}
+button,.pick{display:block;box-sizing:border-box;width:100%;font:inherit;font-weight:600;padding:12px;margin:8px 0;border:1px solid #1f5fa8;border-radius:8px;background:#1f5fa8;color:#fff;text-align:center}
+input:not([type=file]){box-sizing:border-box;width:100%;font:inherit;padding:9px;margin:3px 0 10px}
+.row{padding:9px 0;border-bottom:1px dashed #888}
+.row button{width:auto;display:inline-block;padding:3px 10px;margin:0 0 0 10px;font-size:.8rem}
+#status{font-weight:600}
+</style>
 </head>
 <body>
+<h1>Scanning a Receipt</h1>
+<label class="pick">Take photo of receipt<input type="file" id="cam" accept="image/*" capture="environment" hidden></label>
+<label class="pick">Choose from gallery<input type="file" id="gal" accept="image/*" hidden></label>
+<p id="status" aria-live="polite"></p>
+<div id="form"></div>
+<h2>Total per name</h2><div id="totals"></div>
+<h2>Saved receipts</h2><div id="list"></div>
+<h2>GitHub backup</h2>
+<details><summary>Settings</summary>
+<label>Data repository (username/repo)<input id="repo" placeholder="yourname/receipt-data" autocapitalize="off"></label>
+<label>Access token<input id="token" type="password" autocomplete="off"></label>
+<button id="saveSet">Save settings and sync</button>
+</details>
+<button id="syncBtn">Sync now</button>
+<p id="sync"></p>
 
-    <h2>Full Receipt Scanner</h2>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const el=(t,text,cls)=>{const e=document.createElement(t);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const KEY="receipts",SET="github";
+const load=(k)=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch(e){return {}}};
+let data=load(KEY),cfg=load(SET);
+const store=()=>localStorage.setItem(KEY,JSON.stringify(data));
+const cents=v=>Math.round(Number(String(v).replace(/[,\s]/g,""))*100);
+const peso=c=>"₱"+(c/100).toLocaleString("en-PH",{minimumFractionDigits:2});
+const has=no=>data[no]&&!data[no].deleted;
+const say=t=>$("status").textContent=t;
 
-    <!-- Config Settings -->
-    <div class="config-box">
-        <label>GitHub Username:</label>
-        <input type="text" id="gh-owner" placeholder="e.g. jondoe">
-        
-        <label>Repository Name:</label>
-        <input type="text" id="gh-repo" placeholder="receipt-scanner">
-        
-        <label>Personal Access Token (PAT):</label>
-        <input type="password" id="gh-token" placeholder="ghp_xxxxxxxxxxxx">
-        
-        <button class="btn" style="margin:0; padding:8px;" onclick="saveConfig()">Save GitHub Credentials</button>
-    </div>
+/* Pull receipt number, sub-total and name/amount pairs out of the text. */
+function parse(text){
+  const out={no:"",total:0,items:[]};
+  let amount=0;
+  for(const line of text.toUpperCase().split("\n")){
+    let m;
+    if(m=line.match(/(\d{8,12})\D*INV/))out.no=m[1];
+    if(m=line.match(/SUB\W{0,3}T[O0]TAL\D*([\d,]+\.\d\d)/))out.total=cents(m[1]);
+    if(m=line.match(/\d[\d,]*\.\d\d\s+([\d,]*\d\.\d\d)\s*\W*$/))amount=cents(m[1]);
+    if(m=line.match(/SN\W{0,4}\d{6}\s+([A-Z][A-Z .'-]*)/)){out.items.push({name:m[1].trim(),amount});amount=0}
+  }
+  const by=new Map();
+  for(const i of out.items)by.set(i.name,(by.get(i.name)||0)+i.amount);
+  out.items=[...by].map(([name,amount])=>({name,amount}));
+  return out;
+}
 
-    <div id="video-container">
-        <video id="webcam" autoplay playsinline muted></video>
-        <div id="overlay"></div>
-    </div>
+/* Enlarge and grey the photo so faint print reads better. */
+async function prepare(file){
+  const img=await createImageBitmap(file);
+  const k=Math.min(2,1800/img.width);
+  const c=document.createElement("canvas");
+  c.width=img.width*k;c.height=img.height*k;
+  const x=c.getContext("2d");
+  x.filter="grayscale(1) contrast(1.4)";
+  x.drawImage(img,0,0,c.width,c.height);
+  return c;
+}
 
-    <button id="cam-btn" class="btn" onclick="startCamera()">Start Camera Scanner</button>
-    <div id="status">Save GitHub credentials above or click Start.</div>
+async function scan(file){
+  if(!file)return;
+  $("form").replaceChildren();
+  say("Scanning receipt…");
+  try{
+    const {data:r}=await Tesseract.recognize(await prepare(file),"eng");
+    const p=parse(r.text);
+    if(p.no&&has(p.no)){say("This receipt is already scanned");return}
+    say("Check the details, then tap Save.");
+    confirmForm(p);
+  }catch(e){say("Could not scan. Check your internet connection and try again.")}
+}
+for(const id of ["cam","gal"])$(id).onchange=e=>{const f=e.target.files[0];e.target.value="";scan(f)};
 
-    <!-- Live Preview Card for Last Scan -->
-    <div id="preview-card">
-        <h3>Latest Scan Details</h3>
-        <div class="grid-2">
-            <div><span>Receipt #</span><strong id="p-receipt">-</strong></div>
-            <div><span>Date</span><strong id="p-date">-</strong></div>
-            <div><span>Cashier</span><strong id="p-cashier">-</strong></div>
-            <div><span>Serial # (SN#)</span><strong id="p-sn">-</strong></div>
-            <div><span>Customer</span><strong id="p-customer">-</strong></div>
-            <div><span>Item / Description</span><strong id="p-item">-</strong></div>
-            <div><span>Sub-Total</span><strong id="p-subtotal">-</strong></div>
-            <div><span>Cash Paid</span><strong id="p-cash">-</strong></div>
-            <div><span>Change</span><strong id="p-change">-</strong></div>
-        </div>
-    </div>
+function confirmForm(p){
+  const f=$("form");
+  const field=(label,value)=>{const l=el("label",label),i=el("input");i.value=value;l.append(i);f.append(l);return i};
+  const no=field("Receipt number",p.no);
+  const rows=(p.items.length?p.items:[{name:"",amount:p.total}]).map(i=>({
+    name:field("Name",i.name),amount:field("Amount",i.amount?(i.amount/100).toFixed(2):"")}));
+  const sum=p.items.reduce((a,i)=>a+i.amount,0);
+  if(!p.total||sum!==p.total)f.append(el("p","The amounts could not be checked against the sub-total. Compare them with the receipt."));
+  const b=el("button","Save");
+  b.onclick=()=>{
+    const n=no.value.replace(/\D/g,"");
+    const entries=rows.map(r=>({name:r.name.value.trim().toUpperCase(),amount:cents(r.amount.value)}));
+    if(!n||entries.some(e=>!e.name||!(e.amount>0))){say("Fill in every box.");return}
+    if(has(n)){say("This receipt is already scanned");f.replaceChildren();return}
+    data[n]={entries,updated:Date.now()};
+    try{store()}catch(e){delete data[n];say("Not saved. Browser storage is blocked or full.");return}
+    f.replaceChildren();say("Saved receipt #"+n);render();sync();
+  };
+  f.append(b);
+}
 
-    <!-- Full Log Table -->
-    <div class="table-wrapper">
-        <table id="log-table">
-            <thead>
-                <tr>
-                    <th>Date</th>
-                    <th>Receipt #</th>
-                    <th>Cashier</th>
-                    <th>SN#</th>
-                    <th>Customer</th>
-                    <th>Item</th>
-                    <th>Qty @ Price</th>
-                    <th>Sub-Total</th>
-                    <th>Cash Paid</th>
-                    <th>Change</th>
-                </tr>
-            </thead>
-            <tbody id="log-body"></tbody>
-        </table>
-    </div>
+function render(){
+  const live=Object.entries(data).filter(([,r])=>!r.deleted).sort((a,b)=>b[1].updated-a[1].updated);
+  const sum=new Map();
+  for(const [,r] of live)for(const e of r.entries)sum.set(e.name,(sum.get(e.name)||0)+e.amount);
+  $("totals").replaceChildren(...[...sum].sort().map(([n,a])=>el("div",n+": "+peso(a),"row")));
+  $("list").replaceChildren(...live.map(([no,r])=>{
+    const d=el("div","#"+no+" · "+r.entries.map(e=>e.name+" "+peso(e.amount)).join(", "),"row");
+    const b=el("button","Delete");
+    b.onclick=()=>{if(confirm("Delete receipt #"+no+"?")){data[no]={deleted:true,entries:[],updated:Date.now()};store();render();sync()}};
+    d.append(b);return d;
+  }));
+}
 
-    <canvas id="canvas" style="display:none;"></canvas>
-
-    <script>
-        const video = document.getElementById('webcam');
-        const canvas = document.getElementById('canvas');
-        const statusText = document.getElementById('status');
-        const camBtn = document.getElementById('cam-btn');
-        const logBody = document.getElementById('log-body');
-        const previewCard = document.getElementById('preview-card');
-
-        let isProcessing = false;
-        let worker = null;
-        let scannedReceipts = new Set();
-        let scannedDataList = [];
-
-        // Load credentials from LocalStorage
-        document.getElementById('gh-owner').value = localStorage.getItem('gh_owner') || '';
-        document.getElementById('gh-repo').value = localStorage.getItem('gh_repo') || '';
-        document.getElementById('gh-token').value = localStorage.getItem('gh_token') || '';
-
-        function saveConfig() {
-            localStorage.setItem('gh_owner', document.getElementById('gh-owner').value.trim());
-            localStorage.setItem('gh_repo', document.getElementById('gh-repo').value.trim());
-            localStorage.setItem('gh_token', document.getElementById('gh-token').value.trim());
-            alert('GitHub settings saved locally!');
-        }
-
-        async function initOCR() {
-            statusText.innerText = "Loading OCR Engine...";
-            worker = await Tesseract.createWorker('eng');
-            statusText.innerText = "Ready! Click 'Start Camera Scanner'.";
-        }
-        initOCR();
-
-        async function startCamera() {
-            if (!worker) return alert("OCR engine is still loading.");
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: "environment" } } });
-                handleStream(stream);
-            } catch (err) {
-                try {
-                    const fallback = await navigator.mediaDevices.getUserMedia({ video: true });
-                    handleStream(fallback);
-                } catch (e) {
-                    statusText.innerText = "Camera access denied.";
-                }
-            }
-        }
-
-        function handleStream(stream) {
-            video.srcObject = stream;
-            camBtn.style.display = "none";
-            statusText.innerText = "Scanning... Hold steady over receipt";
-            setInterval(scanFrame, 1000);
-        }
-
-        async function scanFrame() {
-            if (isProcessing || !video.videoWidth) return;
-            isProcessing = true;
-
-            const context = canvas.getContext('2d');
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            context.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-            const { data: { text } } = await worker.recognize(canvas);
-            parseText(text);
-            isProcessing = false;
-        }
-
-        function parseText(text) {
-            // 1. Receipt # (Standardized 10-digit #0000XXXXXX)
-            let receiptNo = null;
-            const matchDigits = text.match(/#?\s*0*(\d{5,7})/);
-            if (matchDigits && matchDigits[1]) {
-                receiptNo = "#" + matchDigits[1].padStart(10, '0');
-            }
-
-            if (receiptNo) {
-                if (scannedReceipts.has(receiptNo)) {
-                    statusText.innerText = `Skipped Duplicate: ${receiptNo}`;
-                    return;
-                }
-
-                // 2. Date Detection (MM/DD/YYYY)
-                let dateStr = new Date().toLocaleDateString();
-                const dateMatch = text.match(/\b(\d{2}[\/\.-]\d{2}[\/\.-]\d{2,4})\b/);
-                if (dateMatch) dateStr = dateMatch[1];
-
-                // 3. Cashier Detection
-                let cashier = "N/A";
-                const cashierMatch = text.match(/CASHIER\s*[:=]?\s*([A-Za-z\.\s]+)/i);
-                if (cashierMatch && cashierMatch[1]) {
-                    cashier = cashierMatch[1].trim().split('\n')[0];
-                }
-
-                // 4. Serial Number (SN#)
-                let snNo = "N/A";
-                const snMatch = text.match(/SN[#H:]?\s*([A-Z0-9]+)/i);
-                if (snMatch && snMatch[1]) {
-                    snNo = snMatch[1].trim();
-                }
-
-                // 5. Customer Name (Text after SN#)
-                let customerName = "UNKNOWN";
-                let cleanedText = text.replace(/S[NH1lI][#H:]?/gi, 'SN#:');
-                const custMatch = cleanedText.match(/SN#:\s*[A-Z0-9]*\s*[-:\s]+\s*([A-Za-z\s]{3,20})/i);
-                if (custMatch && custMatch[1]) {
-                    let extracted = custMatch[1].replace(/[^A-Za-z\s]/g, '').trim();
-                    if (!/TOTAL|SUB|CASH|PRICE|AMOUNT|CHANGE|VAT/i.test(extracted) && extracted.length >= 3) {
-                        customerName = extracted;
-                    }
-                }
-
-                // 6. Item Description & Qty @ Price
-                let itemDesc = "General Merchandise";
-                let qtyPrice = "1 @ 0.00";
-                const itemMatch = text.match(/(\d+)\s+([A-Z0-9X]+)\s+([\d\.]+)\s+([\d\.]+)/i);
-                if (itemMatch) {
-                    qtyPrice = `${itemMatch[1]} pcs @ ₱${itemMatch[3]}`;
-                    itemDesc = itemMatch[2];
-                }
-
-                // 7. Sub-Total / VAT Sales
-                let subtotal = "0.00";
-                const subMatch = text.match(/(?:SUB-?TOTAL|VAT\s*SALES)\s*[:=]?\s*([\d,]+\.\d{2})/i);
-                if (subMatch && subMatch[1]) {
-                    subtotal = subMatch[1];
-                } else {
-                    const allDecimals = text.match(/\b\d+\.\d{2}\b/g);
-                    if (allDecimals && allDecimals.length > 0) subtotal = allDecimals[0];
-                }
-
-                // 8. Cash Paid
-                let cashPaid = "0.00";
-                const cashMatch = text.match(/CASH\s*[:=]?\s*([\d,]+\.\d{2})/i);
-                if (cashMatch && cashMatch[1]) cashPaid = cashMatch[1];
-
-                // 9. Change
-                let changeVal = "0.00";
-                const changeMatch = text.match(/CHANGE\s*[:=]?\s*([\d,]+\.\d{2})/i);
-                if (changeMatch && changeMatch[1]) changeVal = changeMatch[1];
-
-                scannedReceipts.add(receiptNo);
-
-                const record = {
-                    date: dateStr,
-                    receiptNo: receiptNo,
-                    cashier: cashier,
-                    snNo: snNo,
-                    customerName: customerName,
-                    itemDesc: itemDesc,
-                    qtyPrice: qtyPrice,
-                    subtotal: subtotal,
-                    cashPaid: cashPaid,
-                    changeVal: changeVal
-                };
-
-                scannedDataList.push(record);
-
-                // Update UI Card
-                document.getElementById('p-receipt').innerText = record.receiptNo;
-                document.getElementById('p-date').innerText = record.date;
-                document.getElementById('p-cashier').innerText = record.cashier;
-                document.getElementById('p-sn').innerText = record.snNo;
-                document.getElementById('p-customer').innerText = record.customerName;
-                document.getElementById('p-item').innerText = `${record.itemDesc} (${record.qtyPrice})`;
-                document.getElementById('p-subtotal').innerText = "₱" + record.subtotal;
-                document.getElementById('p-cash').innerText = "₱" + record.cashPaid;
-                document.getElementById('p-change').innerText = "₱" + record.changeVal;
-                previewCard.style.display = 'block';
-
-                logData(record);
-
-                statusText.innerText = `Scanned ${receiptNo}! Saving full dataset...`;
-                statusText.style.color = "#00ffcc";
-
-                saveToGitHubCSV(scannedDataList);
-            }
-        }
-
-        function logData(r) {
-            const row = document.createElement('tr');
-            row.innerHTML = `
-                <td>${r.date}</td>
-                <td><strong>${r.receiptNo}</strong></td>
-                <td>${r.cashier}</td>
-                <td>${r.snNo}</td>
-                <td>${r.customerName}</td>
-                <td>${r.itemDesc}</td>
-                <td>${r.qtyPrice}</td>
-                <td>₱${r.subtotal}</td>
-                <td>₱${r.cashPaid}</td>
-                <td>₱${r.changeVal}</td>
-            `;
-            logBody.prepend(row);
-        }
-
-        // --- GITHUB FULL CSV EXPORT ---
-        async function saveToGitHubCSV(dataList) {
-            const owner = localStorage.getItem('gh_owner');
-            const repo = localStorage.getItem('gh_repo');
-            const token = localStorage.getItem('gh_token');
-
-            if (!owner || !repo || !token) {
-                statusText.innerText = "Scanned locally. Fill GitHub info to sync CSV!";
-                statusText.style.color = "#ffcc00";
-                return;
-            }
-
-            let csvContent = "Date,Receipt No,Cashier,SN#,Customer Name,Item Description,Qty @ Price,Sub-Total,Cash Paid,Change\n";
-            dataList.forEach(r => {
-                csvContent += `"${r.date}","${r.receiptNo}","${r.cashier}","${r.snNo}","${r.customerName}","${r.itemDesc}","${r.qtyPrice}","${r.subtotal}","${r.cashPaid}","${r.changeVal}"\n`;
-            });
-
-            const path = 'scanned_receipts.csv';
-            const url = `https://api.github.com/repos/${owner}/${repo}/contents/${path}`;
-            const encodedContent = btoa(unescape(encodeURIComponent(csvContent)));
-
-            try {
-                let sha = null;
-                const getRes = await fetch(url, { headers: { 'Authorization': `token ${token}` } });
-                if (getRes.ok) {
-                    const fileData = await getRes.json();
-                    sha = fileData.sha;
-                }
-
-                const putRes = await fetch(url, {
-                    method: 'PUT',
-                    headers: {
-                        'Authorization': `token ${token}`,
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                        message: `Update full scanned receipts dataset [${new Date().toLocaleTimeString()}]`,
-                        content: encodedContent,
-                        sha: sha
-                    })
-                });
-
-                if (putRes.ok) {
-                    statusText.innerText = `Saved ${dataList[dataList.length - 1].receiptNo} with full details to GitHub!`;
-                    statusText.style.color = "#00ff00";
-                } else {
-                    statusText.innerText = "GitHub save failed. Check token repo access.";
-                    statusText.style.color = "#ff3333";
-                }
-            } catch (err) {
-                console.error("GitHub CSV sync failed:", err);
-                statusText.innerText = "Network error while saving to GitHub.";
-            }
-        }
-    </script>
+/* Backup: merge the phone's records with receipts.json in your repo. Newest change wins. */
+const b64=s=>btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+const unb64=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,"")),c=>c.charCodeAt(0)));
+let syncing=false,again=false;
+async function sync(){
+  if(!cfg.repo||!cfg.token){$("sync").textContent="Saved on this phone only. GitHub is not set up.";return}
+  if(syncing){again=true;return}
+  syncing=true;$("sync").textContent="Syncing…";
+  try{
+    const url="https://api.github.com/repos/"+cfg.repo+"/contents/receipts.json";
+    const headers={Authorization:"Bearer "+cfg.token,Accept:"application/vnd.github+json"};
+    const res=await fetch(url,{headers,cache:"no-store"});
+    if(!res.ok&&res.status!==404)throw new Error(res.status);
+    const file=res.ok?await res.json():null;
+    const remote=file?JSON.parse(unb64(file.content)):{};
+    for(const [no,r] of Object.entries(remote))if(!data[no]||r.updated>data[no].updated)data[no]=r;
+    store();render();
+    const text=JSON.stringify(data,null,1);
+    if(!file||text!==JSON.stringify(remote,null,1)){
+      const put=await fetch(url,{method:"PUT",headers,body:JSON.stringify({message:"Update receipts",content:b64(text),sha:file?file.sha:undefined})});
+      if(!put.ok)throw new Error(put.status);
+    }
+    $("sync").textContent="Backed up to GitHub.";
+  }catch(e){$("sync").textContent="Not backed up ("+e.message+"). Records are still on this phone. Check internet and settings."}
+  syncing=false;
+  if(again){again=false;sync()}
+}
+$("repo").value=cfg.repo||"";$("token").value=cfg.token||"";
+$("saveSet").onclick=()=>{cfg={repo:$("repo").value.trim(),token:$("token").value.trim()};localStorage.setItem(SET,JSON.stringify(cfg));sync()};
+$("syncBtn").onclick=sync;
+render();sync();
+</script>
 </body>
 </html>
